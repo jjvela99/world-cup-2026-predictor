@@ -226,8 +226,12 @@ def simular_grupo(modelo, stats, le, equipos):
         if not ga_a or np.isnan(float(ga_a)): ga_a = 1.2
         goles_h = max(0, round(np.random.normal(float(ga_h), 0.8)))
         goles_a = max(0, round(np.random.normal(float(ga_a), 0.8)))
+        ph = p.get("home_win", 0.4)
+        pd_ = p.get("draw", 0.25)
+        pa = p.get("away_win", 0.35)
+        total = ph + pd_ + pa
         resultado = np.random.choice(["home_win","draw","away_win"],
-            p=[p.get("home_win",0.4), p.get("draw",0.25), p.get("away_win",0.35)])
+            p=[ph/total, pd_/total, pa/total])
         if resultado == "home_win":
             if goles_h <= goles_a: goles_h = goles_a + 1
             tabla[home]["pts"] += 3
