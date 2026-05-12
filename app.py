@@ -394,7 +394,12 @@ with tab1:
 # ── TAB 2: MONTE CARLO ───────────────────────────────────────────────────────
 with tab2:
     st.markdown("Corre N simulaciones con el bracket oficial FIFA y calcula probabilidades reales.")
-    n_sims = st.slider("Número de simulaciones", 100, 2000, 1000, 100)
+
+    col_s1, col_s2 = st.columns([2,1])
+    with col_s1:
+        n_sims = st.slider("Número de simulaciones", 100, 2000, 1000, 100)
+    with col_s2:
+        st.metric("Partidos simulados", f"{n_sims * 64:,}")
 
     if st.button("🎲 Correr Monte Carlo", use_container_width=True, type="primary"):
         conteo = defaultdict(lambda: {"campeon":0,"final":0,"semi":0,"cuartos":0})
@@ -413,32 +418,119 @@ with tab2:
 
         progress.progress(1.0, text="¡Listo!")
 
+        # Colores por confederación
+        CONFEDERACION = {
+            "Spain":"UEFA","France":"UEFA","England":"UEFA","Germany":"UEFA",
+            "Netherlands":"UEFA","Portugal":"UEFA","Belgium":"UEFA","Croatia":"UEFA",
+            "Switzerland":"UEFA","Austria":"UEFA","Scotland":"UEFA","Norway":"UEFA",
+            "Sweden":"UEFA","Czechia":"UEFA","Bosnia and Herzegovina":"UEFA",
+            "Argentina":"CONMEBOL","Brazil":"CONMEBOL","Colombia":"CONMEBOL",
+            "Uruguay":"CONMEBOL","Ecuador":"CONMEBOL","Paraguay":"CONMEBOL",
+            "Chile":"CONMEBOL","Peru":"CONMEBOL",
+            "Mexico":"CONCACAF","United States":"CONCACAF","Canada":"CONCACAF",
+            "Panama":"CONCACAF","Costa Rica":"CONCACAF","Honduras":"CONCACAF",
+            "Curacao":"CONCACAF",
+            "Morocco":"CAF","Senegal":"CAF","Egypt":"CAF","Ivory Coast":"CAF",
+            "Algeria":"CAF","Ghana":"CAF","Tunisia":"CAF","South Africa":"CAF",
+            "DR Congo":"CAF","Cape Verde":"CAF",
+            "Japan":"AFC","South Korea":"AFC","Australia":"AFC","Iran":"AFC",
+            "Saudi Arabia":"AFC","Iraq":"AFC","Jordan":"AFC","Qatar":"AFC",
+            "Uzbekistan":"AFC",
+            "Haiti":"CONCACAF",
+            "New Zealand":"OFC",
+        }
+        COLORES = {
+            "UEFA":     "#003399",
+            "CONMEBOL": "#009B3A",
+            "CONCACAF": "#CC0001",
+            "CAF":      "#FF6600",
+            "AFC":      "#FF0000",
+            "OFC":      "#00AAAA",
+        }
+
         todos = [eq for equipos in GRUPOS.values() for eq in equipos]
         filas = []
         for eq in todos:
             c = conteo[eq]
+            conf = CONFEDERACION.get(eq, "UEFA")
             filas.append({
                 "Equipo":        eq,
-                "🏆 Campeón":   f"{c['campeon'] /n_sims*100:.1f}%",
-                "🥈 Final":     f"{c['final']   /n_sims*100:.1f}%",
-                "🌟 Semifinal": f"{c['semi']    /n_sims*100:.1f}%",
-                "⭐ Cuartos":   f"{c['cuartos'] /n_sims*100:.1f}%",
-                "_val": c["campeon"]/n_sims,
+                "Confederación": conf,
+                "Color":         COLORES.get(conf, "#888888"),
+                "🏆 Campeón%":  round(c["campeon"] /n_sims*100, 1),
+                "🥈 Final%":    round(c["final"]   /n_sims*100, 1),
+                "🌟 Semi%":     round(c["semi"]    /n_sims*100, 1),
+                "⭐ Cuartos%":  round(c["cuartos"] /n_sims*100, 1),
             })
 
-        df_mc = pd.DataFrame(filas).sort_values("_val", ascending=False).drop(columns="_val")
+        df_mc = pd.DataFrame(filas).sort_values("🏆 Campeón%", ascending=False).reset_index(drop=True)
+        top10 = df_mc.head(10)
+        max_pct = top10["🏆 Campeón%"].max()
 
-        st.header(f"🏆 Top 10 favoritos — {n_sims} simulaciones")
-        for _, row in df_mc.head(10).iterrows():
-            pct = float(row["🏆 Campeón"].replace("%",""))
-            c1, c2 = st.columns([3,7])
-            with c1:
+        # ── Gráfico visual top 10 ──────────────────────────────────────────
+        st.header(f"🏆 Favoritos para ganar el Mundial — {n_sims} simulaciones")
+
+        for _, row in top10.iterrows():
+            pct      = row["🏆 Campeón%"]
+            bar_pct  = pct / max_pct if max_pct > 0 else 0
+            color    = row["Color"]
+            conf     = row["Confederación"]
+
+            col1, col2, col3 = st.columns([2, 6, 1])
+            with col1:
                 st.markdown(f"**{row['Equipo']}**")
-                st.caption(f"Final: {row['🥈 Final']} | Semi: {row['🌟 Semifinal']}")
-            with c2:
-                st.progress(pct/100, text=row["🏆 Campeón"])
+                st.caption(conf)
+            with col2:
+                st.markdown(f"""
+                <div style='background:#f0f2f6;border-radius:8px;height:28px;width:100%;'>
+                    <div style='background:{color};width:{bar_pct*100:.1f}%;height:28px;
+                    border-radius:8px;display:flex;align-items:center;padding-left:10px'>
+                        <span style='color:white;font-weight:bold;font-size:13px'>{pct:.1f}%</span>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+            with col3:
+                st.markdown(f"**{pct:.1f}%**")
 
         st.divider()
-        st.subheader("📋 Todos los equipos")
-        st.dataframe(df_mc.set_index("Equipo"), use_container_width=True)
-        st.info(f"💡 {n_sims} simulaciones con bracket oficial FIFA 2026 + ELO ratings.")
+
+        # ── Métricas rápidas ───────────────────────────────────────────────
+        st.subheader("📈 Estadísticas rápidas")
+        top3 = df_mc.head(3)
+        col1, col2, col3 = st.columns(3)
+        col1.metric("🥇 Mayor favorito",   top3.iloc[0]["Equipo"], f"{top3.iloc[0]['🏆 Campeón%']}%")
+        col2.metric("🥈 Segundo favorito", top3.iloc[1]["Equipo"], f"{top3.iloc[1]['🏆 Campeón%']}%")
+        col3.metric("🥉 Tercer favorito",  top3.iloc[2]["Equipo"], f"{top3.iloc[2]['🏆 Campeón%']}%")
+
+        st.divider()
+
+        # ── Por confederación ──────────────────────────────────────────────
+        st.subheader("🌍 Probabilidad de campeón por confederación")
+        conf_totals = df_mc.groupby("Confederación")["🏆 Campeón%"].sum().sort_values(ascending=False)
+        for conf, total in conf_totals.items():
+            bar = total / 100
+            color = COLORES.get(conf, "#888")
+            col1, col2, col3 = st.columns([2, 6, 1])
+            with col1:
+                st.markdown(f"**{conf}**")
+            with col2:
+                st.markdown(f"""
+                <div style='background:#f0f2f6;border-radius:8px;height:24px;width:100%;'>
+                    <div style='background:{color};width:{min(bar*100,100):.1f}%;height:24px;
+                    border-radius:8px;display:flex;align-items:center;padding-left:10px'>
+                        <span style='color:white;font-size:12px'>{total:.1f}%</span>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+            with col3:
+                st.markdown(f"{total:.1f}%")
+
+        st.divider()
+
+        # ── Tabla completa ─────────────────────────────────────────────────
+        st.subheader("📋 Tabla completa")
+        display_df = df_mc[["Equipo","Confederación","🏆 Campeón%","🥈 Final%","🌟 Semi%","⭐ Cuartos%"]].copy()
+        display_df.columns = ["Equipo","Conf","🏆 Campeón","🥈 Final","🌟 Semi","⭐ Cuartos"]
+        st.dataframe(display_df.set_index("Equipo"), use_container_width=True)
+
+        st.info(f"💡 {n_sims} simulaciones · Bracket oficial FIFA 2026 · Gradient Boosting + ELO ratings")
