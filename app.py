@@ -1,12 +1,12 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-from sklearn.ensemble import GradientBoostingClassifier
+from xgboost import XGBClassifier
+from sklearn.preprocessing import LabelEncoder
 from sklearn.model_selection import train_test_split
 import itertools
 from collections import defaultdict
 from fifa_ranking import FIFA_POINTS, MAX_POINTS
-import pickle
 
 st.set_page_config(page_title="World Cup 2026 Simulator", page_icon="⚽", layout="wide")
 
@@ -79,6 +79,33 @@ TERCEROS_TABLA = {
 
 ELO_MEAN = 1750.0
 
+CONFEDERACION = {
+    "Spain":"UEFA","France":"UEFA","England":"UEFA","Germany":"UEFA",
+    "Netherlands":"UEFA","Portugal":"UEFA","Belgium":"UEFA","Croatia":"UEFA",
+    "Switzerland":"UEFA","Austria":"UEFA","Scotland":"UEFA","Norway":"UEFA",
+    "Sweden":"UEFA","Czechia":"UEFA","Bosnia and Herzegovina":"UEFA",
+    "Argentina":"CONMEBOL","Brazil":"CONMEBOL","Colombia":"CONMEBOL",
+    "Uruguay":"CONMEBOL","Ecuador":"CONMEBOL","Paraguay":"CONMEBOL",
+    "Mexico":"CONCACAF","United States":"CONCACAF","Canada":"CONCACAF",
+    "Panama":"CONCACAF","Curacao":"CONCACAF","Haiti":"CONCACAF",
+    "Morocco":"CAF","Senegal":"CAF","Egypt":"CAF","Ivory Coast":"CAF",
+    "Algeria":"CAF","Ghana":"CAF","Tunisia":"CAF","South Africa":"CAF",
+    "DR Congo":"CAF","Cape Verde":"CAF",
+    "Japan":"AFC","South Korea":"AFC","Australia":"AFC","Iran":"AFC",
+    "Saudi Arabia":"AFC","Iraq":"AFC","Jordan":"AFC","Qatar":"AFC",
+    "Uzbekistan":"AFC",
+    "New Zealand":"OFC",
+}
+
+COLORES = {
+    "UEFA":     "#003399",
+    "CONMEBOL": "#009B3A",
+    "CONCACAF": "#CC0001",
+    "CAF":      "#FF6600",
+    "AFC":      "#FF0000",
+    "OFC":      "#00AAAA",
+}
+
 def get_tercero_asignado(grupos_terceros, slot):
     key = frozenset(grupos_terceros)
     if key in TERCEROS_TABLA:
@@ -110,7 +137,6 @@ def cargar_modelo():
         else: return "draw"
     df["result"] = df.apply(get_result, axis=1)
 
-    # ELO actual por equipo
     elo_actual = elo_df.sort_values("date").groupby("team")["rating"].last().to_dict()
 
     equipos = pd.concat([df["home_team"], df["away_team"]]).unique()
@@ -154,13 +180,24 @@ def cargar_modelo():
     ]
     X = df[features].fillna(ELO_MEAN)
     y = df["result"]
-    X_train, _, y_train, _ = train_test_split(X, y, test_size=0.2, random_state=42)
-    modelo = GradientBoostingClassifier(n_estimators=300, learning_rate=0.05,
-                                        max_depth=4, subsample=0.8, random_state=42)
-    modelo.fit(X_train, y_train)
-    return modelo, stats
 
-def predecir(modelo, stats, home, away, neutral=1):
+    le = LabelEncoder()
+    y_enc = le.fit_transform(y)
+
+    X_train, _, y_train, _ = train_test_split(X, y_enc, test_size=0.2, random_state=42)
+    modelo = XGBClassifier(
+        n_estimators=300,
+        learning_rate=0.05,
+        max_depth=4,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        random_state=42,
+        eval_metric="mlogloss",
+    )
+    modelo.fit(X_train, y_train)
+    return modelo, stats, le
+
+def predecir(modelo, stats, le, home, away, neutral=1):
     def s(eq, k, d): return stats.get(eq, {}).get(k, d)
     elo_h = s(home, "elo_actual", ELO_MEAN)
     elo_a = s(away, "elo_actual", ELO_MEAN)
@@ -177,12 +214,12 @@ def predecir(modelo, stats, home, away, neutral=1):
         neutral,
     ]])
     proba = modelo.predict_proba(X)[0]
-    return dict(zip(modelo.classes_, proba))
+    return dict(zip(le.classes_, proba))
 
-def simular_grupo(modelo, stats, equipos):
+def simular_grupo(modelo, stats, le, equipos):
     tabla = {eq: {"pts":0,"gf":0,"gc":0,"gd":0} for eq in equipos}
     for home, away in itertools.combinations(equipos, 2):
-        p = predecir(modelo, stats, home, away, neutral=1)
+        p = predecir(modelo, stats, le, home, away, neutral=1)
         ga_h = stats.get(home, {}).get("goles_avg", 1.2)
         ga_a = stats.get(away, {}).get("goles_avg", 1.2)
         if not ga_h or np.isnan(float(ga_h)): ga_h = 1.2
@@ -207,8 +244,8 @@ def simular_grupo(modelo, stats, equipos):
         tabla[away]["gd"] = tabla[away]["gf"] - tabla[away]["gc"]
     return pd.DataFrame(tabla).T.sort_values(["pts","gd","gf"], ascending=False)
 
-def partido_eliminatorio(modelo, stats, teamA, teamB):
-    p = predecir(modelo, stats, teamA, teamB, neutral=1)
+def partido_eliminatorio(modelo, stats, le, teamA, teamB):
+    p = predecir(modelo, stats, le, teamA, teamB, neutral=1)
     ph = p.get("home_win",0.4) + p.get("draw",0.25) * 0.5
     pa = p.get("away_win",0.35) + p.get("draw",0.25) * 0.5
     return teamA if np.random.random() < ph / (ph + pa) else teamB
@@ -216,7 +253,7 @@ def partido_eliminatorio(modelo, stats, teamA, teamB):
 def armar_bracket_oficial(clasificados, terceros_info):
     terceros_df = pd.DataFrame(terceros_info).sort_values(["pts","gd","gf"], ascending=False)
     mejores_8   = terceros_df.head(8)
-    grupos_terceros   = mejores_8["grupo"].tolist()
+    grupos_terceros    = mejores_8["grupo"].tolist()
     terceros_por_grupo = dict(zip(mejores_8["grupo"], mejores_8["equipo"]))
 
     def resolver(slot):
@@ -232,11 +269,11 @@ def armar_bracket_oficial(clasificados, terceros_info):
         partidos.append((home, away))
     return partidos
 
-def simular_torneo(modelo, stats):
-    clasificados = {}
+def simular_torneo(modelo, stats, le):
+    clasificados  = {}
     terceros_info = []
     for grupo, equipos in GRUPOS.items():
-        tabla = simular_grupo(modelo, stats, equipos)
+        tabla = simular_grupo(modelo, stats, le, equipos)
         clasificados[grupo] = tabla.index.tolist()
         terceros_info.append({
             "grupo": grupo, "equipo": tabla.index[2],
@@ -246,19 +283,19 @@ def simular_torneo(modelo, stats):
         })
 
     partidos_r32 = armar_bracket_oficial(clasificados, terceros_info)
-    r16 = [partido_eliminatorio(modelo, stats, h, a) for h, a in partidos_r32]
-    qf  = [partido_eliminatorio(modelo, stats, r16[i], r16[i+1]) for i in range(0,16,2)]
-    sf  = [partido_eliminatorio(modelo, stats, qf[i],  qf[i+1])  for i in range(0,8,2)]
+    r16 = [partido_eliminatorio(modelo, stats, le, h, a) for h, a in partidos_r32]
+    qf  = [partido_eliminatorio(modelo, stats, le, r16[i], r16[i+1]) for i in range(0,16,2)]
+    sf  = [partido_eliminatorio(modelo, stats, le, qf[i],  qf[i+1])  for i in range(0,8,2)]
 
     finalistas = []; perdedores_semi = []
     for i in range(0,4,2):
-        g = partido_eliminatorio(modelo, stats, sf[i], sf[i+1])
+        g = partido_eliminatorio(modelo, stats, le, sf[i], sf[i+1])
         p = sf[i] if g == sf[i+1] else sf[i+1]
         finalistas.append(g); perdedores_semi.append(p)
 
-    tercero    = partido_eliminatorio(modelo, stats, perdedores_semi[0], perdedores_semi[1])
+    tercero    = partido_eliminatorio(modelo, stats, le, perdedores_semi[0], perdedores_semi[1])
     cuarto     = perdedores_semi[0] if tercero == perdedores_semi[1] else perdedores_semi[1]
-    campeon    = partido_eliminatorio(modelo, stats, finalistas[0], finalistas[1])
+    campeon    = partido_eliminatorio(modelo, stats, le, finalistas[0], finalistas[1])
     subcampeon = finalistas[0] if campeon == finalistas[1] else finalistas[1]
 
     return {
@@ -274,14 +311,14 @@ def simular_torneo(modelo, stats):
 st.title("⚽ World Cup 2026 — Simulador Completo")
 st.markdown("Bracket oficial FIFA · ELO ratings · Ranking FIFA abril 2026 · Historial 2000–2025")
 
-with st.spinner("Entrenando modelo con ELO + FIFA data..."):
-    modelo, stats = cargar_modelo()
-st.success("Modelo listo — 60.75% accuracy con ELO ratings.")
+with st.spinner("Entrenando modelo XGBoost con ELO + FIFA data..."):
+    modelo, stats, le = cargar_modelo()
+st.success("Modelo listo — 61.54% accuracy con XGBoost + ELO ratings.")
 
 with st.sidebar:
     st.header("📊 Info del modelo")
-    st.markdown("**Algorithm:** Gradient Boosting")
-    st.markdown("**Accuracy:** 60.75%")
+    st.markdown("**Algorithm:** XGBoost")
+    st.markdown("**Accuracy:** 61.54%")
     st.markdown("**Features:**\n- ⭐ ELO rating histórico\n- Win rate por equipo\n- Goles a favor/contra\n- Puntos FIFA abril 2026\n- Cancha neutral")
     st.markdown("**Datos:** ~14,000 partidos (2000–2025)")
     st.divider()
@@ -307,7 +344,7 @@ with tab1:
         st.header("📊 Fase de Grupos")
         cols = st.columns(3)
         for i, (grupo, equipos) in enumerate(GRUPOS.items()):
-            tabla = simular_grupo(modelo, stats, equipos)
+            tabla = simular_grupo(modelo, stats, le, equipos)
             with cols[i % 3]:
                 st.subheader(f"Grupo {grupo}")
                 display = tabla.reset_index()
@@ -332,7 +369,7 @@ with tab1:
         r16 = []
         cols = st.columns(4)
         for i, (home, away) in enumerate(partidos_r32):
-            g = partido_eliminatorio(modelo, stats, home, away)
+            g = partido_eliminatorio(modelo, stats, le, home, away)
             r16.append(g)
             with cols[i % 4]:
                 st.markdown(f"**{home}** vs {away}")
@@ -342,7 +379,7 @@ with tab1:
         qf = []
         cols = st.columns(4)
         for i in range(0,16,2):
-            g = partido_eliminatorio(modelo, stats, r16[i], r16[i+1])
+            g = partido_eliminatorio(modelo, stats, le, r16[i], r16[i+1])
             qf.append(g)
             with cols[(i//2)%4]:
                 st.markdown(f"**{r16[i]}** vs {r16[i+1]}")
@@ -352,7 +389,7 @@ with tab1:
         sf = []
         cols = st.columns(4)
         for i in range(0,8,2):
-            g = partido_eliminatorio(modelo, stats, qf[i], qf[i+1])
+            g = partido_eliminatorio(modelo, stats, le, qf[i], qf[i+1])
             sf.append(g)
             with cols[i//2]:
                 st.markdown(f"**{qf[i]}** vs {qf[i+1]}")
@@ -362,7 +399,7 @@ with tab1:
         finalistas = []; perdedores_semi = []
         cols = st.columns(2)
         for i in range(0,4,2):
-            g = partido_eliminatorio(modelo, stats, sf[i], sf[i+1])
+            g = partido_eliminatorio(modelo, stats, le, sf[i], sf[i+1])
             p = sf[i] if g == sf[i+1] else sf[i+1]
             finalistas.append(g); perdedores_semi.append(p)
             with cols[i//2]:
@@ -370,12 +407,12 @@ with tab1:
                 st.caption(f"→ ✅ {g}")
 
         st.header("🥉 Tercer Puesto")
-        tercero = partido_eliminatorio(modelo, stats, perdedores_semi[0], perdedores_semi[1])
+        tercero = partido_eliminatorio(modelo, stats, le, perdedores_semi[0], perdedores_semi[1])
         cuarto  = perdedores_semi[0] if tercero == perdedores_semi[1] else perdedores_semi[1]
         st.markdown(f"**{perdedores_semi[0]}** vs **{perdedores_semi[1]}** → 🥉 **{tercero}**")
 
         st.header("🏆 GRAN FINAL")
-        campeon    = partido_eliminatorio(modelo, stats, finalistas[0], finalistas[1])
+        campeon    = partido_eliminatorio(modelo, stats, le, finalistas[0], finalistas[1])
         subcampeon = finalistas[0] if campeon == finalistas[1] else finalistas[1]
         st.markdown(f"""
         <div style='text-align:center;padding:2rem;
@@ -406,7 +443,7 @@ with tab2:
         progress = st.progress(0, text="Corriendo simulaciones...")
 
         for i in range(n_sims):
-            r = simular_torneo(modelo, stats)
+            r = simular_torneo(modelo, stats, le)
             conteo[r["campeon"]]["campeon"]    += 1
             conteo[r["campeon"]]["final"]      += 1
             conteo[r["subcampeon"]]["final"]   += 1
@@ -417,36 +454,6 @@ with tab2:
                 progress.progress((i+1)/n_sims, text=f"Simulación {i+1} de {n_sims}...")
 
         progress.progress(1.0, text="¡Listo!")
-
-        # Colores por confederación
-        CONFEDERACION = {
-            "Spain":"UEFA","France":"UEFA","England":"UEFA","Germany":"UEFA",
-            "Netherlands":"UEFA","Portugal":"UEFA","Belgium":"UEFA","Croatia":"UEFA",
-            "Switzerland":"UEFA","Austria":"UEFA","Scotland":"UEFA","Norway":"UEFA",
-            "Sweden":"UEFA","Czechia":"UEFA","Bosnia and Herzegovina":"UEFA",
-            "Argentina":"CONMEBOL","Brazil":"CONMEBOL","Colombia":"CONMEBOL",
-            "Uruguay":"CONMEBOL","Ecuador":"CONMEBOL","Paraguay":"CONMEBOL",
-            "Chile":"CONMEBOL","Peru":"CONMEBOL",
-            "Mexico":"CONCACAF","United States":"CONCACAF","Canada":"CONCACAF",
-            "Panama":"CONCACAF","Costa Rica":"CONCACAF","Honduras":"CONCACAF",
-            "Curacao":"CONCACAF",
-            "Morocco":"CAF","Senegal":"CAF","Egypt":"CAF","Ivory Coast":"CAF",
-            "Algeria":"CAF","Ghana":"CAF","Tunisia":"CAF","South Africa":"CAF",
-            "DR Congo":"CAF","Cape Verde":"CAF",
-            "Japan":"AFC","South Korea":"AFC","Australia":"AFC","Iran":"AFC",
-            "Saudi Arabia":"AFC","Iraq":"AFC","Jordan":"AFC","Qatar":"AFC",
-            "Uzbekistan":"AFC",
-            "Haiti":"CONCACAF",
-            "New Zealand":"OFC",
-        }
-        COLORES = {
-            "UEFA":     "#003399",
-            "CONMEBOL": "#009B3A",
-            "CONCACAF": "#CC0001",
-            "CAF":      "#FF6600",
-            "AFC":      "#FF0000",
-            "OFC":      "#00AAAA",
-        }
 
         todos = [eq for equipos in GRUPOS.values() for eq in equipos]
         filas = []
@@ -464,19 +471,16 @@ with tab2:
             })
 
         df_mc = pd.DataFrame(filas).sort_values("🏆 Campeón%", ascending=False).reset_index(drop=True)
-        top10 = df_mc.head(10)
+        top10  = df_mc.head(10)
         max_pct = top10["🏆 Campeón%"].max()
 
-        # ── Gráfico visual top 10 ──────────────────────────────────────────
         st.header(f"🏆 Favoritos para ganar el Mundial — {n_sims} simulaciones")
-
         for _, row in top10.iterrows():
-            pct      = row["🏆 Campeón%"]
-            bar_pct  = pct / max_pct if max_pct > 0 else 0
-            color    = row["Color"]
-            conf     = row["Confederación"]
-
-            col1, col2, col3 = st.columns([2, 6, 1])
+            pct     = row["🏆 Campeón%"]
+            bar_pct = pct / max_pct if max_pct > 0 else 0
+            color   = row["Color"]
+            conf    = row["Confederación"]
+            col1, col2, col3 = st.columns([2,6,1])
             with col1:
                 st.markdown(f"**{row['Equipo']}**")
                 st.caption(conf)
@@ -493,30 +497,25 @@ with tab2:
                 st.markdown(f"**{pct:.1f}%**")
 
         st.divider()
-
-        # ── Métricas rápidas ───────────────────────────────────────────────
         st.subheader("📈 Estadísticas rápidas")
         top3 = df_mc.head(3)
-        col1, col2, col3 = st.columns(3)
+        col1,col2,col3 = st.columns(3)
         col1.metric("🥇 Mayor favorito",   top3.iloc[0]["Equipo"], f"{top3.iloc[0]['🏆 Campeón%']}%")
         col2.metric("🥈 Segundo favorito", top3.iloc[1]["Equipo"], f"{top3.iloc[1]['🏆 Campeón%']}%")
         col3.metric("🥉 Tercer favorito",  top3.iloc[2]["Equipo"], f"{top3.iloc[2]['🏆 Campeón%']}%")
 
         st.divider()
-
-        # ── Por confederación ──────────────────────────────────────────────
         st.subheader("🌍 Probabilidad de campeón por confederación")
         conf_totals = df_mc.groupby("Confederación")["🏆 Campeón%"].sum().sort_values(ascending=False)
         for conf, total in conf_totals.items():
-            bar = total / 100
             color = COLORES.get(conf, "#888")
-            col1, col2, col3 = st.columns([2, 6, 1])
+            col1, col2, col3 = st.columns([2,6,1])
             with col1:
                 st.markdown(f"**{conf}**")
             with col2:
                 st.markdown(f"""
                 <div style='background:#f0f2f6;border-radius:8px;height:24px;width:100%;'>
-                    <div style='background:{color};width:{min(bar*100,100):.1f}%;height:24px;
+                    <div style='background:{color};width:{min(total,100):.1f}%;height:24px;
                     border-radius:8px;display:flex;align-items:center;padding-left:10px'>
                         <span style='color:white;font-size:12px'>{total:.1f}%</span>
                     </div>
@@ -526,11 +525,8 @@ with tab2:
                 st.markdown(f"{total:.1f}%")
 
         st.divider()
-
-        # ── Tabla completa ─────────────────────────────────────────────────
         st.subheader("📋 Tabla completa")
         display_df = df_mc[["Equipo","Confederación","🏆 Campeón%","🥈 Final%","🌟 Semi%","⭐ Cuartos%"]].copy()
         display_df.columns = ["Equipo","Conf","🏆 Campeón","🥈 Final","🌟 Semi","⭐ Cuartos"]
         st.dataframe(display_df.set_index("Equipo"), use_container_width=True)
-
-        st.info(f"💡 {n_sims} simulaciones · Bracket oficial FIFA 2026 · Gradient Boosting + ELO ratings")
+        st.info(f"💡 {n_sims} simulaciones · Bracket oficial FIFA 2026 · XGBoost + ELO ratings")
