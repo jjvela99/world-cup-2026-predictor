@@ -3,7 +3,7 @@
 A machine learning model that simulates the complete FIFA World Cup 2026 tournament using historical match data, ELO ratings, and the official FIFA bracket.
 
 ## 🚀 Live Demo
-[Coming soon — Streamlit Cloud]
+[🚀 Live Demo](https://worldcup2026-jj.streamlit.app)
 
 ## 📊 Model Performance
 - **Algorithm:** Gradient Boosting Classifier
