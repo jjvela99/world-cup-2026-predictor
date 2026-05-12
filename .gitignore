@@ -1,0 +1,13 @@
+# Datos pesados
+data/
+*.pkl
+*.zip
+
+# Python
+__pycache__/
+.pycache/
+*.pyc
+.env
+
+# VS Code
+.vscode/
